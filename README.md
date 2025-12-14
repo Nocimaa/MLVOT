@@ -1,144 +1,101 @@
-Login: antoine.malmezac
-UID: 026147
+# MLVOT Submission Report
 
-# MLVOT Tracking Exercises
-
-This repository documents the four TP (travaux pratiques) stages of the IoU/Kalman-based multi-object tracking pipeline. Each TP adds a new capability, keeps its own tracker implementation under `src/tpN/`, and supplies regression tests under `tests/test_tpN.py`.
+Progressive multi-object tracking project inspired by the provided assignment (`TP_MLVOT.pdf`). Each stage builds on the previous one: from Kalman smoothing of a single point to an IoU + Kalman + ReID MOT tracker. This report explains the methodological choices, stage-by-stage gains, and remaining limitations.
 
 ---
 
-## Environment setup
-
-1. Use the `uv` helper to install the declared dependencies in one command:
-   ```bash
-   uv install
-   ```
-2. Required libraries (`numpy`, `opencv-python-headless`, `scipy`, `onnxruntime`, `torch`, `torchvision`, `pytest`) are pinned in `pyproject.toml`; rerun `uv install` whenever you edit that file.
-3. Output artifacts (`tracking_output.mp4`, `<sequence>.txt`) are written into `results/` relative to the repo root.
-
----
-
-## TP1 – Kalman-only smoothing
-
-**Purpose**
- - Demonstrate the Kalman filter acting on a single detected object.
- - Maintain a state vector `[x, y, vx, vy]` and show predicted vs measured centroids.
-
-**Code**
- - `src/tp1/KalmanFilter.py`: pure numpy implementation, constant-acceleration model, prediction/update.
- - `src/tp1/objTracking.py`: runs `Detector.detect` on `assets/randomball.avi`, draws colored markers for predictions and measurements, saves `results/tracking_output.mp4`.
-
-**Execution**
- ```bash
- uv run src/tp1/objTracking.py
- ```
- It opens the video, overlays predictions/measures, writes a tracked video, and terminates automatically after the clip.
-
-**Validation**
- ```bash
- uv run pytest tests/test_kalman_filter.py -q
- ```
+## Quick start
+- Install environment: `uv install`
+- TP1 (single-object Kalman): `uv run src/tp1/objTracking.py` → `results/tracking_output_tp1.mp4`
+- TP2 (IoU MOT): `uv run src/tp2/viewer.py --video assets/randomball.avi` or `--image-dir assets/ADL-Rundle-6/img1 --detections assets/ADL-Rundle-6/det/public-dataset/det.txt` → `results/tp2_tracking_output.mp4` + `results/ADL-Rundle-6.txt`
+- TP3 (IoU + Kalman prediction): `uv run src/tp3/viewer.py` → `results/tp3_tracking_output.mp4`
+- TP4 (IoU + Kalman + ReID): `uv run src/tp4/viewer.py` → `results/tp4_tracking_output.mp4`
+- Unit tests: `uv run pytest -q tests/` (per-TP coverage)
 
 ---
 
-## TP2 – IoU tracker with result export
+## TP1 – Single-object Kalman filter (10 pts)
+**Goal**: smooth the trajectory of one object represented by its centroid, using a simplified Canny detector.
 
-**Purpose**
- - Track detected circles via greedy IoU association.
- - Log per-frame tracks to a MOT-style `.txt` for post-analysis.
+**Implementation** (`src/tp1/KalmanFilter.py`, `src/tp1/objTracking.py`)
+- State model `[x, y, vx, vy]`, process noise via `std_acc`, isotropic measurement noise.
+- Prediction/measurement overlays on `assets/randomball.avi`, video export `results/tracking_output_tp1.mp4`.
 
-**Code**
- - `src/tp2/association.py`: builds IoU matrix, runs Hungarian assignment, returns matches/unmatched lists.
- - `src/tp2/tracking.py`: manages track lifecycle (matched resets, unmatched deletes, new detections).
- - `src/tp2/viewer.py`: loads detections/video, draws bounding boxes/IDs, writes `results/tp2_tracking_output.mp4` and `<sequence>.txt`.
+**Strengths observed**
+- Visible suppression of measurement jitter, smooth trajectory in the output video.
+- Clear implementation reused in later TPs.
 
-**Execution**
- ```bash
- uv run src/tp2/viewer.py --video assets/randomball.avi
- # or with detections from a frame folder
- uv run src/tp2/viewer.py --image-dir assets/ADL-Rundle-6/img1 --detections assets/ADL-Rundle-6/det/public-dataset/det.txt
- ```
- The viewer can be told to display frames with `--display`; otherwise it runs headless and still exports the `.txt`.
-
-**Validation**
- ```bash
- uv run pytest tests/test_tp2.py -q
- ```
+**Weaknesses**
+- Rudimentary detector (plain Canny): sensitive to noise and lighting changes.
+- Fixed Kalman parameters (dt, noise) not auto-adapted to the true framerate.
 
 ---
 
-## TP3 – Kalman-predicted IoU tracking
+## TP2 – IoU + Hungarian MOT tracker (15 pts)
+**Goal**: move to multi-object tracking by associating detections (MOT file) and tracks with IoU and the Hungarian algorithm.
 
-**Purpose**
- - Predict each track via the Kalman filter before computing IoU, so association anticipates motion.
- - Keep the `results/<sequence>.txt` output while switching from raw detections to predicted states.
+**Implementation** (`src/tp2/association.py`, `src/tp2/tracking.py`, `src/tp2/viewer.py`)
+- IoU matrix, cost = `1 - IoU`, `linear_sum_assignment` for association.
+- Track lifecycle (`max_missed_frames=5`, `min_iou=0.3`), incremental ID creation.
+- Visualization and video export `results/tp2_tracking_output.mp4`, MOT log `results/ADL-Rundle-6.txt`.
 
-**Code**
- - `src/tp3/tracking.py`: remembers each track’s Kalman filter, calls `predict` before assignment, updates with matched detections, prunes stale tracks.
- - `src/tp3/viewer.py`: identical to TP2’s viewer but reimports the TP3 tracker.
+**Improvements over TP1**
+- Switch to bounding-box tracking with temporary-miss handling.
+- MOT text output compatible with external evaluation.
 
-**Execution**
- ```bash
- uv run src/tp3/viewer.py
- ```
- This script already points to `assets/ADL-Rundle-6/img1` and `assets/ADL-Rundle-6/det/public-dataset/det.txt`. Use `results/<sequence>.txt` to inspect trajectories.
-
-**Validation**
- ```bash
- uv run pytest tests/test_tp3.py -q
- ```
+**Weaknesses**
+- Purely geometric association: frequent ID switches when occluded or when detections drop.
+- No motion prediction: tracks are quickly dropped after a missed detection.
 
 ---
 
-## TP4 – Appearance-aware IoU+Kalman tracking (ReID)
+## TP3 – Kalman-guided association (20 pts)
+**Goal**: predict motion before IoU association to reduce ID loss.
 
-**Purpose**
- - Extend TP3 by adding ReID embeddings so association uses both IoU and appearance similarity.
- - Normalize feature vectors and combine them with IoU via a tunable weighted sum.
+**Implementation** (`src/tp3/tracking.py`, `src/tp3/viewer.py`)
+- Each track carries its Kalman filter; centroid is predicted before IoU scoring.
+- Update on matched detection, pruning same as TP2, outputs `results/tp3_tracking_output.mp4`.
 
-**Code**
- - `src/tp4/reid.py`: loads `assets/reid_osnet_x025_market1501.onnx` with ONNX Runtime, resizes patches to 64×128, converts BGR→RGB, normalizes, and outputs L2-normalized embeddings.
- - `src/tp4/association.py`: calculates IoU matrix, normalized appearance scores (`1/(1+distance)`), and mixes them using `α/β` weights before Hungarian assignment.
- - `src/tp4/tracking.py`: stores each track’s embedding, integrates appearance-weighted assignment, retains Kalman predict/update, and spins up new tracks with their features.
- - `src/tp4/viewer.py`: crops detections, extracts OSNet embeddings, records `results/tp4_tracking_output.mp4`, and writes `<sequence>.txt`.
+**Improvements over TP2**
+- Associations stay consistent when detections drift slightly: fewer dropped tracks.
+- More robust to short-term missed detections.
 
-**Execution**
- ```bash
- uv run src/tp4/viewer.py
- ```
- The script targets the ADL-Rundle-6 image set and outputs both video/text results; you can visualize `results/tp4_tracking_output.mp4` to confirm ReID-aware IDs.
-
-**Validation**
- ```bash
- uv run pytest tests/test_tp4.py -q
- ```
+**Weaknesses**
+- Fixed IoU weight: fragile when objects overlap strongly.
+- Duplicate `_create_track` definition in `src/tp3/tracking.py` (shadowed but should be cleaned) and no quantitative evaluation (HOTA/IDF1 not measured).
 
 ---
 
-## Testing all TP stages
+## TP4 – IoU + Kalman + ReID tracker (25 pts)
+**Goal**: add appearance similarity to limit ID switches during occlusions.
 
-To run every TP test in one go:
-```bash
-uv run pytest tests/test_kalman_filter.py tests/test_tp2.py tests/test_tp3.py tests/test_tp4.py -q
-```
-Make sure `pytest` is installed inside the environment before running the full suite.
+**Implementation** (`src/tp4/reid.py`, `src/tp4/association.py`, `src/tp4/tracking.py`, `src/tp4/viewer.py`)
+- Embedding extraction with OSNet ONNX (`assets/reid_osnet_x025_market1501.onnx`), L2 normalization.
+- Combined similarity: `score = 0.7 * IoU + 0.3 * (1/(1+dist))`, still assigned via Hungarian.
+- Kalman prediction retained to anticipate position, export `results/tp4_tracking_output.mp4`.
 
-## Outputs
+**Improvements over TP3**
+- IDs remain stable during close interactions or short occlusions (visible in the video).
+- New tracks start with an appearance vector, which helps re-identification on re-entry.
 
-- Videos: each TP writes `<results>/tracking_output.mp4` or `<results>/tpN_tracking_output.mp4`.
-- Logs: each TP writes `<results>/<sequence>.txt` (MOT format: `frame,id,bb_left,...,confidence,x,y,z`), where ReID sets a synthetic confidence `1.0`.
+**Weaknesses**
+- High compute cost (ONNX per frame) and dependency on the external model.
+- Fixed appearance weight (0.3): no dynamic adaptation to detection quality.
+- No lost-track buffer to reconnect after long occlusion.
 
-## Notes
+---
 
-- Keep the viewer scripts in separate TP directories so you can run them independently.
-- Replace the default image/detection paths via CLI arguments for TP2 if you want other sequences.
-- Run TP4 last since it depends on the ONNX ReID model; the other TPs do not need ONNX.
+## Overall critical review
+- **Detection quality**: tracking is limited by `assets/.../det.txt` and the TP1 Canny detector. Better detections or score normalization would improve association.
+- **Missing evaluation**: HOTA/IDF1/ID switches are not reported because TrackEval is not integrated. Videos and text outputs show visual progress, but quantification is pending.
+- **Fixed tuning**: `min_iou`, appearance weight, and drop thresholds are constant. Adaptive tuning (box size/confidence) or a quick grid search would help.
+- **Architecture**: viewer and utility code duplicated across TP2/TP3/TP4; factorizing MOT parsing, video export, and cropping would clarify further development.
+- **Robustness**: no “lost” track buffer and no Mahalanobis gating; the algorithm remains sensitive to false positives and long occlusions.
 
-## Critical review and improvement opportunities
+---
 
-- **Shared utilities:** The TP folders duplicate the same video/detection plumbing. Extracting shared helpers (result writing, detection parsing, cropping) into common modules will reduce maintenance effort and make new TP variants easier to add.
-- **Testing surface:** Current tests only exercise low-level helpers. Adding integration tests that run a short sequence through each viewer (maybe with mocked frames or cached ONNX outputs) would raise errors earlier and document expected outputs.
-- **ReID resilience:** The ONNX OSNet encoder assumes perfect crops; squeezing boxes directly into 64×128 may distort appearance when boxes exceed frame bounds. Consider padding/clamping, maintaining aspect ratios, or allowing configurable input sizes so the encoder sees realistic patches.
-- **Dependency handling:** TP4 now requires `onnxruntime` plus the ONNX model. Provide a lightweight fallback (precomputed embeddings or a CPU-safe model) and clear error messages if the checkpoint or runtime is missing, which would help when TGs run the tracker without GPU support.
-- **Association scoring:** A fixed IoU/appearance weight can underperform when IoU is low or features drift. A trained gating strategy or automatic weight tuning (based on confidence or motion) would yield more robust matches in crowded scenes.
-- **Track lifecycle & re-linking:** Tracks are dropped immediately after exceeding the miss threshold and never resurrected. Keeping a short-lived “lost” buffer with appearance vectors would help re-link lost objects that reappear soon after occlusion, reducing ID switches.
+## Future optimization paths
+- Integrate TrackEval to compare TPs (HOTA/IDF1) and quantify the ReID gain.
+- Auto-adjust appearance vs IoU weight, or experiment with learned gating.
+- Add a buffer for temporarily lost tracks with ReID-only re-association.
+- Factor common components (MOT I/O, video writing, cropping) into a shared module to prepare extensions (alternative detectors, online evaluation).
