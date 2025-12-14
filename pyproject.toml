@@ -1,0 +1,15 @@
+[project]
+name = "mlvot"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy",
+    "opencv-python-headless>=4.11.0.86",
+    "pytest>=9.0.2",
+    "scipy",
+    "torch",
+    "torchvision",
+    "onnxruntime",
+]
